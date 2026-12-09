@@ -1,206 +1,210 @@
-# -*- coding: utf-8 -*-
-import os
 import torch
 import torch.nn as nn
+from torch.nn import BatchNorm2d, Conv1d, Conv2d, ModuleList, Parameter
 import torch.nn.functional as F
-from torch.nn import BatchNorm2d, Conv2d, ModuleList
 import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
+import math
 
 
 class Diff_Pooling(nn.Module):
-    """
-    Differential Pooling layer that selects key features based on signal gradients
-    and refines them using a Graph Convolutional Network.
-    """
-
-    def __init__(self, num_nodes, in_dim, out_dim, d_model, d_ff, dropout=0.3, pooling='mean'):
+    def __init__(self, num_nodes, in_dim, out_dim,d_model,d_ff,
+                 dropout=0.3,pooling='mean',**kwargs):
         super().__init__()
+        self.dropout = dropout
         self.num_nodes = num_nodes
-        self.gcn = GraphConvNet(in_dim, out_dim, dropout, support_len=1)
-        self.num = 0
+        self.in_dim = in_dim
+        self.out_dim = out_dim
+        self.d_model = d_model
+        self.d_ff = d_ff
+        self.pooling = pooling
+        self.supports_len = 1
+        self.gcn = GraphConvNet(in_dim, out_dim, dropout, support_len=self.supports_len)
 
-    def visual_attention(self, adj, save_path):
-        """Visualizes the learned adjacency matrix (Attention) for pooling."""
-        tmp = adj[0, :].clone()
-        num_nodes = tmp.shape[-1]
+    def forward(self,x,d_x,max_len):
 
-        # Reorder nodes for better visualization if needed
-        idx = torch.arange(num_nodes)
-        idx = torch.cat((idx[0::2], idx[1::2]))
-        tmp = tmp[idx, :][:, idx]
+        x_max_index = torch.max(torch.abs(d_x), dim=-1,keepdim=True)[1]
+        x_max_index_0 = x_max_index + 1
 
-        plt.figure(figsize=(8, 6))
-        sns.heatmap(tmp.detach().cpu().numpy(), annot=False, cmap='coolwarm', vmin=-1, vmax=1)
-        plt.title('Pooling Attention Matrix')
-        plt.savefig(save_path)
-        plt.close()
+        pooling_index = torch.concat([x_max_index, x_max_index_0], dim=-1)
 
-    def forward(self, x, d_x, max_len):
-        # Find indices of maximum gradient magnitude
-        x_max_index = torch.max(torch.abs(d_x), dim=-1, keepdim=True)[1]
-        x_max_index_next = x_max_index + 1  # Neighboring point
-
-        pooling_index = torch.cat([x_max_index, x_max_index_next], dim=-1)
-
-        # Gather key points: [B, H, D, 2]
         pooling_value = torch.gather(x, dim=-1, index=pooling_index.long())
-        B, H, D, _ = pooling_value.shape
-        pooling_value = pooling_value.view(B, H, 2 * D)
+        B,H,D,_ = pooling_value.shape
+        pooling_value = pooling_value.view(B, H, 2*D)
 
-        # Compute dynamic adjacency for pooled features
-        adj = torch.matmul(pooling_value.transpose(-1, -2), pooling_value) / pooling_value.shape[-1]
+        pooling_adj = torch.matmul(pooling_value.transpose(-1, -2), pooling_value)/pooling_value.shape[-1]
+        eyes_like = torch.eye(
+            2 * D,
+            device=pooling_adj.device,
+            dtype=pooling_adj.dtype,
+        ).repeat(B, 1, 1)
+        eyes_like_inf = eyes_like*1e8
+        pooling_adj = torch.softmax(F.leaky_relu(pooling_adj-eyes_like_inf), dim=-1)+eyes_like
 
-        # Mask self-loops for softmax stabilization
-        eye = torch.eye(2 * D, device=x.device).repeat(B, 1, 1)
-        adj_masked = adj - (eye * 1e8)
-        pooling_adj = torch.softmax(F.leaky_relu(adj_masked), dim=-1) + eye
+        pooling_value = self.gcn(pooling_value.unsqueeze(-1), [pooling_adj]).squeeze()
+        pooling_value = pooling_value.view(B, H, D, 2)
+        pooling_value = pooling_value.permute(0, 2, 3, 1).contiguous()
+        pooling_value = pooling_value.view(B, D, 2*H)
+        pooling_value = pooling_value.transpose(-1, -2)
 
-        if not self.training and self.num < 1:
-            self.num += 1
-            self.visual_attention(pooling_adj, save_path='./adj_pooling.png')
-
-        # Refine via GCN
-        res = self.gcn(pooling_value.unsqueeze(-1), [pooling_adj]).squeeze(-1)
-        res = res.view(B, H, D, 2).permute(0, 2, 3, 1).contiguous()
-        res = res.view(B, D, 2 * H).transpose(-1, -2)
-
-        return res
+        return pooling_value
 
 
 class TCN_base(nn.Module):
-    """
-    Temporal Convolutional Network with Graph Attention and Differential Pooling.
-    """
-
-    def __init__(self, num_nodes, in_dim, out_dim, d_model, d_ff,
-                 dropout=0.3, kernel_size=3, blocks=2, layers=1, args=None):
+    def __init__(self, num_nodes, in_dim, out_dim,d_model,d_ff,
+                 dropout=0.3, kernel_size=3, blocks=2, layers=1,args=None,**kwargs):
         super().__init__()
+        self.dropout = dropout
         self.blocks = blocks
         self.layers = layers
-        self.args = args
+        self.args=args
 
-        self.start_conv = nn.Conv2d(in_dim, d_model, kernel_size=(1, 1))
+        residual_channels = d_model
+        dilation_channels = d_model
+        skip_channels = d_ff
+        end_channels = d_ff
 
-        depth = blocks * layers
-        self.diff_pooling = ModuleList([Diff_Pooling(num_nodes, d_model, d_model, d_model, d_ff) for _ in range(depth)])
-        self.residual_convs = ModuleList([Conv2d(d_model, d_model, (1, 1)) for _ in range(depth)])
-        self.skip_convs = ModuleList([Conv2d(d_model, d_ff, (1, 1)) for _ in range(depth)])
-        self.bn = ModuleList([BatchNorm2d(d_model) for _ in range(depth)])
-        self.graph_convs = ModuleList(
-            [GraphConvNet(d_model, d_model, dropout, support_len=3, add_cross=True) for _ in range(depth)])
-        self.diff_index_norm = ModuleList([nn.BatchNorm1d(d_model) for _ in range(depth)])
+        self.start_conv = nn.Conv2d(in_channels=in_dim,
+                                        out_channels=residual_channels,
+                                        kernel_size=(1, 1))
+
+        depth = list(range(blocks * layers))
+
+        self.diff_pooling = ModuleList([Diff_Pooling(num_nodes, dilation_channels, residual_channels,d_model,d_ff) for _ in depth])
+
+        receptive_field = 1
+
+        self.supports_len = 3
+
+        self.residual_convs = ModuleList([Conv2d(dilation_channels, residual_channels, (1, 1)) for _ in depth])
+        self.skip_convs = ModuleList([Conv2d(dilation_channels, skip_channels, (1, 1)) for _ in depth])
+        self.bn = ModuleList([BatchNorm2d(residual_channels) for _ in depth])
+        self.graph_convs = ModuleList([GraphConvNet(dilation_channels, residual_channels, dropout, support_len=self.supports_len, add_cross=True)
+                                              for _ in depth])
+
+        self.diff_index_graph_norm = ModuleList([nn.BatchNorm1d(residual_channels) for _ in depth])
 
         self.filter_convs = ModuleList()
         self.gate_convs = ModuleList()
 
-        receptive_field = 1
-        for b in range(blocks):
-            dilation = 1
-            for l in range(layers):
-                padding = (kernel_size - 1) // 2
-                self.filter_convs.append(
-                    Conv2d(d_model, d_model, (1, kernel_size), dilation=dilation, padding=(0, padding)))
-                self.gate_convs.append(
-                    Conv2d(d_model, d_model, (1, kernel_size), dilation=dilation, padding=(0, padding)))
-                receptive_field += (kernel_size - 1) * dilation
-                dilation *= 2
-
-        self.receptive_field = receptive_field
         self.output_bn = BatchNorm2d(d_model)
+        for b in range(blocks):
+            additional_scope = kernel_size - 1
+            D = 1
+            padding = (kernel_size - 1) // 2
+            for i in range(layers):
+                self.filter_convs.append(Conv2d(residual_channels, dilation_channels, (1, kernel_size), dilation=D, padding=(0, padding)))
+                self.gate_convs.append(Conv2d(residual_channels, dilation_channels, (1, kernel_size), dilation=D, padding=(0, padding)))
+                D *= 2
+                receptive_field += additional_scope
+                additional_scope *= 2
+        self.receptive_field = receptive_field
 
-    def compute_diff(self, x):
-        """Computes time-step differences with zero padding to maintain length."""
+
+    def diff_x(self, x):
         d_x = torch.diff(x, n=1, dim=-1)
+
+        # Append a zero difference so the gated and input sequences stay aligned.
         padding = torch.zeros_like(x[:, :, :, -1:])
         d_x_padded = torch.cat((d_x, padding), dim=-1)
-        return x, d_x_padded
 
-    def forward(self, x, adj_list, **kwargs):
+        i_x = x
+
+        return i_x, d_x_padded
+
+
+    def forward(self, x,adj,**kargs):
+        mode = kargs.get('mode')
         x = self.start_conv(x)
 
-        # Pad if input is shorter than receptive field
-        if x.size(3) < self.receptive_field:
-            x = F.pad(x, (self.receptive_field - x.size(3), 0, 0, 0))
-
+        in_len = x.size(3)
+        if in_len < self.receptive_field:
+            x = nn.functional.pad(x, (self.receptive_field - in_len, 0, 0, 0))
         skip = 0
+
         for i in range(self.blocks * self.layers):
             residual = x
-            i_x, d_x = self.compute_diff(x)
-
-            # Differential Pooling
-            pool_val = self.diff_pooling[i](x, d_x, d_x.shape[-1])
-
-            # Dilated Gated Convolutions
-            filt = torch.tanh(self.filter_convs[i](i_x))
+            i_x,d_x = self.diff_x(x)
+            pooling_value = self.diff_pooling[i](x,d_x,d_x.shape[-1])
+            filter = torch.tanh(self.filter_convs[i](i_x))
             gate = torch.sigmoid(torch.abs(self.gate_convs[i](d_x)))
-            x = filt * gate
-
-            # Skip connection
+            x = filter * gate
             s = self.skip_convs[i](x)
-            if isinstance(skip, torch.Tensor):
-                skip = s + skip[:, :, :, -s.size(3):]
+
+            d_x_max = torch.max(d_x, dim=-1)[0]
+            d_x_min = torch.min(d_x, dim=-1)[0]
+            adj_d_x_max = torch.where(d_x_max>-d_x_min, d_x_max, d_x_min)
+
+            g1 = F.softmax(F.relu(torch.bmm(adj_d_x_max.permute(0,2,1), adj_d_x_max)), dim=-1)
+
+            d_x_max_index = torch.max(torch.abs(d_x), dim=-1)[1].type(torch.float64)
+            d_x_max_index = self.diff_index_graph_norm[i](d_x_max_index)
+
+            g2 = F.softmax(F.relu(torch.bmm(d_x_max_index.permute(0,2,1), d_x_max_index)), dim=-1)
+
+            if len(adj) == 1:
+                adj.append(g1)
+                adj.append(g2)
             else:
-                skip = s
+                adj.pop()
+                adj.pop()
+                adj.append(g1)
+                adj.append(g2)
 
-            # Dynamic Adjacency generation
-            d_x_max, _ = torch.max(d_x, dim=-1)
-            d_x_min, _ = torch.min(d_x, dim=-1)
-            adj_feature = torch.where(d_x_max > -d_x_min, d_x_max, d_x_min)
 
-            g1 = F.softmax(F.relu(torch.bmm(adj_feature.transpose(1, 2), adj_feature)), dim=-1)
+            # Align accumulated skip outputs with the end of the current sequence.
+            try:
+                skip = skip[:, :, :,  -s.size(3):]
+            except:
+                skip = 0
+            skip = s + skip
 
-            idx_feat = torch.max(torch.abs(d_x), dim=-1)[1].to(torch.float64)
-            idx_feat = self.diff_index_norm[i](idx_feat)
-            g2 = F.softmax(F.relu(torch.bmm(idx_feat.transpose(1, 2), idx_feat)), dim=-1)
+            if i == (self.blocks * self.layers - 1):  # The final block only contributes its skip output.
+                break
 
-            # Update dynamic supports (keep only original and 2 new ones)
-            current_adj = [adj_list[0], g1, g2]
+            x = self.graph_convs[i](x, adj, pooling_value)
 
-            if i < (self.blocks * self.layers - 1):
-                x = self.graph_convs[i](x, current_adj, pool_val)
-                x = x + residual[:, :, :, -x.size(3):]
-                x = self.bn[i](x)
+            x = x + residual[:, :, :, -x.size(3):]
+            x = self.bn[i](x)
 
-        out = self.output_bn(skip)
-        return out.transpose(1, -1)
+        x = self.output_bn(skip)
+        B, _, N, _ = x.shape
+        x = x.transpose(1,-1)
+        return x
 
 
 def nconv(x, A):
-    """BMM-style multiplication for graph adjacency."""
+    """Apply the adjacency matrix along the node axis."""
+
     if len(A.shape) == 2:
-        return torch.einsum('ncvl,vw->ncwl', (x, A)).contiguous()
-    else:
-        return torch.einsum('ncvl,nvw->ncwl', (x, A)).contiguous()
+        return torch.einsum('ncvl,vw->ncwl', (x, A.to(x.device))).contiguous()
+
+    if len(A.shape) == 3:
+        return torch.einsum('ncvl,nvw->ncwl', (x, A.to(x.device))).contiguous()
 
 
 class GraphConvNet(nn.Module):
     def __init__(self, c_in, c_out, dropout, support_len=1, order=2, add_cross=False):
         super().__init__()
-        self.order = order
-        # Calculate concatenated input dimension
-        inner_dim = (order * support_len + (3 if add_cross else 1)) * c_in
-        self.final_conv = Conv2d(inner_dim, c_out, (1, 1))
+        c_in = (order * support_len + 3) * c_in if add_cross else (order * support_len + 1) * c_in
+        self.final_conv = Conv2d(c_in, c_out, (1, 1), padding=(0, 0), stride=(1, 1), bias=True)
         self.bn = nn.BatchNorm2d(c_out)
         self.dropout = dropout
+        self.order = order
 
-    def forward(self, x, supports, cross_x=None):
+    def forward(self, x, support: list, cross_x=None):
         out = [x]
-        for a in supports:
+        for a in support:
             x1 = nconv(x, a)
             out.append(x1)
             for k in range(2, self.order + 1):
                 x2 = nconv(x1, a)
                 out.append(x2)
                 x1 = x2
-
         if cross_x is not None:
-            # Repeat pooling values across the temporal dimension
-            cross_feat = cross_x.unsqueeze(-1).repeat(1, 1, 1, x.shape[-1])
-            out.append(cross_feat)
-
+            out.append(cross_x.unsqueeze(-1).repeat(1, 1, 1, x2.shape[-1]))
         h = torch.cat(out, dim=1)
         h = self.final_conv(h)
         h = self.bn(h)
-        return F.dropout(h, self.dropout, training=self.training)
+        h = F.dropout(h, self.dropout, training=self.training)
+        return h
+

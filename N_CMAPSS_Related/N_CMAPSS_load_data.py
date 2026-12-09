@@ -7,7 +7,8 @@ from sklearn.model_selection import train_test_split
 import pandas as pd
 from os.path import basename as opb, splitext as ops
 from glob import glob
-from .sample_creator_auto import sampler, sampler_PINN
+from .sample_creator_auto import sampler
+from utils.stage_change import calculate_array_change_points
 
 Rc = 130
 seed = 0
@@ -18,131 +19,41 @@ random.seed(seed)
 np.random.seed(seed)
 
 def get_filename_without_underscore(file_path):
-
     filename = os.path.basename(file_path)
+
     return filename.split('_')[0]
 
 def get_filename_without_ext(file_path):
-
     filename, extension = os.path.splitext(os.path.basename(file_path))
+
     return filename
 
-def da_get_n_cmapss_data_(args, source="DS01", target="DS01"):
 
-    if args.change_len:
-        sampler(args)
-
-    sample_data_path = './N_CMAPSS/Samples_whole'
-    file_devtest_df = pd.read_csv(
-        "./N_CMAPSS_Related/File_DevUnits_TestUnits.csv")
-
-    s_sample_file_path = None
-    for data_filepath in glob('./N_CMAPSS/*'):
-        if source in data_filepath:
-            s_units_index_train = np.fromstring(
-                file_devtest_df[file_devtest_df.File == opb(data_filepath)]["Dev Units"].values[0][1:-1],
-                dtype=float, sep=' ').tolist()
-            s_sample_file_path = get_filename_without_ext(data_filepath)
-
-    train_unit_list = ['Unit' + str(int(index)) for index in s_units_index_train]
-
-    X_train_valid = []
-    Y_train_valid = []
-    for unit_path in glob(sample_data_path + '/' + s_sample_file_path + '/*'):
-        unit_path_simple = get_filename_without_underscore(unit_path)
-        if unit_path_simple in train_unit_list:
-            unit_data = np.load(unit_path, allow_pickle=True)
-            print(unit_data['sample'].transpose(2, 0, 1).shape)
-            X_train_valid.append(unit_data['sample'].transpose(2, 0, 1))
-            Y_train_valid.append(unit_data['label'])
-
-    X_train_valid_data = np.concatenate(X_train_valid, axis=0)
-    Y_train_valid_label = np.concatenate(Y_train_valid, axis=0)
-
-    s_X_train, s_X_vali, s_y_train, s_y_vali = train_test_split(X_train_valid_data, Y_train_valid_label, test_size=0.1,
-                                                            random_state=42)
-
-    t_sample_file_path = None
-    for data_filepath in glob('./N_CMAPSS/*'):
-        if target in data_filepath:
-            t_units_index_train = np.fromstring(
-                file_devtest_df[file_devtest_df.File == opb(data_filepath)]["Dev Units"].values[0][1:-1],
-                dtype=float, sep=' ').tolist()
-            t_units_index_test = np.fromstring(
-                file_devtest_df[file_devtest_df.File == opb(data_filepath)]["Test Units"].values[0][1:-1],
-                dtype=float, sep=' ').tolist()
-            t_sample_file_path = get_filename_without_ext(data_filepath)
-
-    train_unit_list = ['Unit' + str(int(index)) for index in t_units_index_train]
-
-    X_train_valid = []
-    Y_train_valid = []
-    for unit_path in glob(sample_data_path + '/' + t_sample_file_path + '/*'):
-        unit_path_simple = get_filename_without_underscore(unit_path)
-        if unit_path_simple in train_unit_list:
-            unit_data = np.load(unit_path, allow_pickle=True)
-            X_train_valid.append(unit_data['sample'].transpose(2, 0, 1))
-            Y_train_valid.append(unit_data['label'])
-
-    X_train_valid_data = np.concatenate(X_train_valid, axis=0)
-    Y_train_valid_label = np.concatenate(Y_train_valid, axis=0)
-
-    t_X_train, t_X_vali, t_y_train, t_y_vali = train_test_split(X_train_valid_data, Y_train_valid_label, test_size=0.1,
-                                                                random_state=42)
-
-    s_X_train, s_X_vali, s_y_train, s_y_vali = t_X_train, t_X_vali, t_y_train, t_y_vali
-    test_unit_list = ['Unit' + str(int(index)) for index in t_units_index_test]
-
-    X_test_valid = []
-    Y_test_valid = []
-    print(train_unit_list)
-    print(test_unit_list)
-    for unit_path in glob(sample_data_path + '/' + t_sample_file_path + '/*'):
-        unit_path_simple = get_filename_without_underscore(unit_path)
-        if unit_path_simple in test_unit_list:
-            unit_data = np.load(unit_path, allow_pickle=True)
-            X_test_valid.append(unit_data['sample'].transpose(2, 0, 1))
-            Y_test_valid.append(unit_data['label'])
-
-    X_test_valid_data = np.concatenate(X_test_valid, axis=0)
-    Y_test_valid_label = np.concatenate(Y_test_valid, axis=0)
-
-    max_life = unit_data['max_life']
-
-    return s_X_train, t_X_train, s_X_vali, t_X_vali, t_y_train, t_y_vali, X_test_valid_data, Y_test_valid_label, max_life
-
-def get_n_cmapss_data_PINN(args,data_path,name="DS01", epsilon=1e-03):
-
-    sample_data_path = sampler_PINN(args,data_path)
-    sample_data_path = os.path.normpath(sample_data_path).replace('\\', '/')
-    train_data = np.load(sample_data_path+'train.npz', allow_pickle=True)
-    test_data = np.load(sample_data_path+'test.npz', allow_pickle=True)
-
-    X_train_valid_data = train_data['sample']
-    X_train_valid_index = train_data['raw_index']
-    Y_train_valid_label = train_data['label']
-
-    X_test_valid_data = test_data['sample']
-    X_test_valid_index = test_data['raw_index']
-    Y_test_valid_label = test_data['label']
-
-    X_train, X_vali, I_train, I_vali, y_train, y_vali = train_test_split(X_train_valid_data, X_train_valid_index, Y_train_valid_label, test_size=0.1, random_state=42)
-
-    max_life = train_data['max_life']
-
-    return X_train, I_train, y_train, X_vali, I_vali, y_vali, X_test_valid_data, X_test_valid_index, Y_test_valid_label, max_life.tolist()
+def _reconstruct_window_sequence(windows, stride):
+    """Rebuild a trajectory from overlapping windows."""
+    stride = max(1, min(int(stride), windows.shape[1]))
+    if len(windows) == 1:
+        return windows[0]
+    return np.concatenate(
+        (windows[0], windows[1:, -stride:].reshape(-1, windows.shape[-1])),
+        axis=0,
+    )
 
 
-def get_n_cmapss_data_(args,data_path,name="DS01", epsilon=1e-03):
+def get_n_cmapss_data_(args, data_path, name="DS01", epsilon=1e-03,
+                       return_change_points=False, stage_metric="KL",
+                       stage_window=60, kl_stride=1, validation=0.1):
 
     if args.change_len:
         sampler(args,data_path)
 
-    sample_data_path = os.path.join(data_path,'Samples_whole')
-    file_devtest_df = pd.read_csv('./N_CMAPSS_Related/File_DevUnits_TestUnits.csv')
+    sample_data_path = getattr(args, 'ncmapss_cache_root',
+                               os.path.join(data_path, 'Samples_whole'))
+    file_devtest_df = pd.read_csv(os.path.join(os.path.dirname(__file__),
+                                             'File_DevUnits_TestUnits.csv'))
 
     sample_file_path = None
-    for data_filepath in glob(os.path.join(data_path,'*')):
+    for data_filepath in glob(os.path.join(data_path, '*.h5')):
         if name in data_filepath:
             units_index_train = np.fromstring(
                 file_devtest_df[file_devtest_df.File == opb(data_filepath)]["Dev Units"].values[0][1:-1],
@@ -157,21 +68,44 @@ def get_n_cmapss_data_(args,data_path,name="DS01", epsilon=1e-03):
     X_train_valid = []
     I_train_valid = []
     Y_train_valid = []
+    change_points_train_valid = []
 
     for unit_path in glob(sample_data_path + '/' + sample_file_path + '/*'):
         unit_path_simple = get_filename_without_underscore(unit_path)
         if unit_path_simple in train_unit_list:
             unit_data = np.load(unit_path, allow_pickle=True)
-            print(unit_data['sample'].transpose(2, 0, 1).shape)
-            X_train_valid.append(unit_data['sample'].transpose(2, 0, 1))
-            I_train_valid.append(unit_data['raw_index'].transpose(2, 0, 1) * epsilon)
+            unit_samples = unit_data['sample'].transpose(2, 0, 1)
+            unit_indices = unit_data['raw_index'].transpose(2, 0, 1)
+            print(unit_samples.shape)
+            X_train_valid.append(unit_samples)
+            I_train_valid.append(unit_indices * epsilon)
             Y_train_valid.append(unit_data['label'])
+            if return_change_points:
+                trajectory = _reconstruct_window_sequence(unit_samples, args.s)
+                trajectory_indices = _reconstruct_window_sequence(unit_indices, args.s)
+                unit_change_points = calculate_array_change_points(
+                    trajectory,
+                    trajectory_indices[:, 0],
+                    stage_metric=stage_metric,
+                    window_size=stage_window,
+                    kl_stride=kl_stride,
+                )
+                change_points_train_valid.append(np.repeat(
+                    unit_change_points[np.newaxis, :], len(unit_samples), axis=0))
 
     X_train_valid_data = np.concatenate(X_train_valid, axis=0)
     X_train_valid_index = np.concatenate(I_train_valid, axis=0)
     Y_train_valid_label = np.concatenate(Y_train_valid, axis=0)
 
-    X_train, X_vali, I_train, I_vali, y_train, y_vali = train_test_split(X_train_valid_data, X_train_valid_index, Y_train_valid_label, test_size=0.1, random_state=42)
+    if return_change_points:
+        all_change_points = np.concatenate(change_points_train_valid, axis=0)
+        X_train, X_vali, I_train, I_vali, y_train, y_vali, change_points_train, change_points_vali = train_test_split(
+            X_train_valid_data, X_train_valid_index, Y_train_valid_label,
+            all_change_points, test_size=validation, random_state=42)
+    else:
+        X_train, X_vali, I_train, I_vali, y_train, y_vali = train_test_split(
+            X_train_valid_data, X_train_valid_index, Y_train_valid_label,
+            test_size=validation, random_state=42)
 
     test_unit_list = ['Unit' + str(int(index)) for index in units_index_test]
 
@@ -194,7 +128,14 @@ def get_n_cmapss_data_(args,data_path,name="DS01", epsilon=1e-03):
 
     max_life = unit_data['max_life']
 
-    return X_train, I_train, y_train, X_vali, I_vali, y_vali, X_test_valid_data, X_test_valid_index, Y_test_valid_label, max_life.tolist()
+    result = (
+        X_train, I_train, y_train, X_vali, I_vali, y_vali,
+        X_test_valid_data, X_test_valid_index, Y_test_valid_label,
+        max_life.tolist(),
+    )
+    if return_change_points:
+        return result + (change_points_train, change_points_vali)
+    return result
 
 
 class N_CMAPSSData_index(Dataset):
@@ -211,16 +152,13 @@ class N_CMAPSSData_index(Dataset):
         return len(self.data)
 
 
-
-class N_CMAPSSData_index_PINN(Dataset):
-    def __init__(self,data_x, idxs_x, data_y) -> None:
-
-        super().__init__()
-        self.data, self.idxs, self.label = data_x, idxs_x, data_y
+class N_CMAPSSData_index_point(N_CMAPSSData_index):
+    def __init__(self, data_x, idxs_x, data_y, change_points):
+        super().__init__(data_x, idxs_x, data_y)
+        if len(data_x) != len(change_points):
+            raise ValueError("data_x and change_points must have the same length")
+        self.change_points = change_points
 
     def __getitem__(self, index):
-        return self.data[index], self.idxs[index], self.label[index].reshape(-1)
-
-
-    def __len__(self):
-        return len(self.data)
+        data, idxs, label = super().__getitem__(index)
+        return data, idxs, label, self.change_points[index]

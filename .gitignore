@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+data/
+experiment_runs/
+*.h5
+*.npz
+*.pth

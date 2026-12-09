@@ -1,5 +1,3 @@
-import sys
-sys.path.append("..")
 import numpy as np
 
 class adjust_learning_rate_class:
@@ -9,13 +7,11 @@ class adjust_learning_rate_class:
         self.learning_rate = args.learning_rate
         self.args = args
         self.verbose = verbose
-        self.val_loss_min = np.Inf
+        self.val_loss_min = np.inf
         self.counter = 0
         self.best_score = None
 
     def __call__(self, optimizer, val_loss):
-        # if val_loss is a positiv value, as smaller as better
-        # but here we get negative value, so change as larger as better
         score = -val_loss
 
         if self.best_score is None:
@@ -34,7 +30,7 @@ class adjust_learning_rate_class:
         if self.counter == self.patience:
             self.learning_rate = self.learning_rate * self.factor
             for param_group in optimizer.param_groups:
-                param_group['lr'] = self.learning_rate
+                param_group['lr'] = param_group['lr'] * self.factor
                 if self.verbose:
-                    print('Updating learning rate to {}'.format(self.learning_rate))
+                    print('Updating learning rate to {}'.format(param_group['lr']))
             self.counter = 0

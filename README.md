@@ -1,66 +1,88 @@
-# DiDA_Net 
+# DiDA-Net
 
-A official pytorch implementation for the paper: ' *DiDA-Net: Difference and Dynamic Graph Assisted Network for RUL Prediction* ' 
+PyTorch implementation of *DiDA-Net: Difference and Dynamic Graph Assisted Network for RUL Prediction*.
 
-## 🎯Introduction
+## Introduction
 
-This is the pytorch implementation of DiDA_Net. 
-Unlike conventional prediction methods, DiDA_Net pay close attention to changes in sensor states during the degradation feature extraction process.
-Additionally, extensive experiments on three datasets from prognostics and health management systems show that DiDA-Net achieves average performance improvements of 11.85\% to 57.66\%  over the best baseline models.
-The architecture of our model(DiDA_Net) is shown as below:
-![DiDA_Net](./images/DiDA_Net.jpg)
+DiDA-Net predicts remaining useful life (RUL) from multivariate sensor sequences. It uses differences between adjacent patches to extract degradation features and changes in predicted sensor states to update the graph of sensor relationships. The paper evaluates DiDA-Net on C-MAPSS, N-CMAPSS, and XJTU-SY.
 
+![DiDA-Net architecture showing patch embedding, degradation modeling, and dynamic sensor correlation modeling](./images/DiDA_Net.jpg)
 
 ## Setup
 
-### Table of Contents:
+1. [Install dependencies](#1-install-dependencies)
+2. [Download the data](#2-download-the-data)
+3. [Run the experiments](#3-run-the-experiments)
 
-- <a href='#Install dependecies'>1. Install dependecies </a>
-- <a href='#Download the data'>2. Download the data</a>
-- <a href='#Experimental setup'>3. Experimental setup</a>
+### 1. Install dependencies
 
-<span id='Install dependecies'/>
+From the repository root, install the dependencies. For GPU training, use a PyTorch build that matches your CUDA environment.
 
-### 📝1. Install dependecies
-Install the required packages
-```
+```bash
 pip install -r requirements.txt
 ```
 
+### 2. Download the data
 
-<span id='Download the data'/>
+Download the original C-MAPSS, N-CMAPSS, and XJTU-SY datasets and arrange their files as shown below. The examples use the default `data/` folder. If you already have the files, pass the folder containing the three dataset directories to `--data-root`.
 
-### 👉2. Download the data
-We follow the same setting as previous work. The datasets are placed in the 'datasets' folder of our project. The tree structure of the files are as follows:
-
+```text
+data/
+├── CMAPSS/
+│   ├── train_FD001.txt
+│   ├── test_FD001.txt
+│   ├── RUL_FD001.txt
+│   └── ...  (FD002–FD004)
+├── N_CMAPSS/
+│   ├── N-CMAPSS_DS01-005.h5
+│   ├── N-CMAPSS_DS03-012.h5
+│   ├── N-CMAPSS_DS05.h5
+│   └── N-CMAPSS_DS07.h5
+└── XJTU/
+    └── XJTU-SY_Bearing_Datasets/
+        ├── 35Hz12kN/       (Bearing1_1–Bearing1_5)
+        ├── 37.5Hz11kN/     (Bearing2_1–Bearing2_5)
+        └── 40Hz10kN/       (Bearing3_1–Bearing3_5)
 ```
-datasets
-   ├─CMAPSS
-   │
-   ├─N_CMAPSS
-   │
-   └─XJTU
-```
 
-<span id='Experimental setup'/>
+Keep each XJTU-SY bearing's CSV files in its bearing folder.
 
-### 🚀3. Experimental setup
-We have provided the experimental scripts for the CMAPSS dataset in the corresponding section of the folder.To reproduce the results, you can run the following shell code.
+### 3. Run the experiments
 
-The running script of DiDA_Net on three datasets
 ```bash
- ./DiDA_Net/scripts/CMAPSS_train.sh
+python run_experiments.py --dataset CMAPSS
+python run_experiments.py --dataset N_CMAPSS
+python run_experiments.py --dataset XJTU
 ```
+
+Use `--subsets` to select cases and `--dry-run` to preview their resolved configuration without reading data.
+
+```bash
+python run_experiments.py --dataset CMAPSS --subsets FD001 --dry-run
+```
+
+#### Main experiment settings
+
+| Dataset | Subsets | Internal validation | Test metrics |
+| --- | --- | --- | --- |
+| C-MAPSS | `FD001`, `FD002`, `FD003`, `FD004` | 20% of training windows | RMSE, Score |
+| N-CMAPSS | `DS01`, `DS03`, `DS05`, `DS07` | 20% of development windows | RMSE, M-Score |
+| XJTU-SY | `35`, `37`, `40` | 10% of training-bearing windows | RMSE, Score\* |
+
+DiDA-Net uses 50-step input windows, patches of length 5, and the Adam optimizer. The launcher selects the learning rate on the validation set and reports test results across five seeds per subset. Checkpoints and metrics are saved in `experiment_runs/`.
+
 ## Results
-The prediction results of the CMAPSS dataset.
 
-![DiDA_Net](./images/CMAPSS.png)
+The tables below show the main comparisons reported in the paper. Values are shown as mean and standard deviation across five runs.
 
-The prediction results of the N_CMAPSS dataset.
+### C-MAPSS
 
-![DiDA_Net](./images/N_CMAPSS.png)
+![C-MAPSS comparison of DiDA-Net and baseline models by RMSE and Score on FD001–FD004](./images/CMAPSS.png)
 
-The prediction results of the XJTU dataset.
+### N-CMAPSS
 
-![DiDA_Net](./images/XJTU.png)
+![N-CMAPSS comparison of DiDA-Net and baseline models by RMSE and M-Score on DS01, DS03, DS05, and DS07](./images/NCMAPSS.png)
 
+### XJTU-SY
+
+![XJTU-SY comparison of DiDA-Net and baseline models by RMSE and Score star across the 35, 37.5, and 40 Hz conditions](./images/XJTU.png)
